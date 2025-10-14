@@ -3,6 +3,8 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 import boto3, os, json, time, logging, sys
 from botocore.exceptions import ClientError
+import re
+
 
 # --- Logging ---
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
@@ -23,6 +25,50 @@ app = FastAPI(title="Bedrock Agent FastAPI (stream only)")
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
+
+
+_MOJI_PATTERNS = ("Ã", "Â", "â", "€", "¢", "™")
+_LATIN_RANGE = re.compile(r"[\u00C0-\u017F]")  # letras latinas acentuadas
+
+def _unescape_basic(s: str) -> str:
+    # Sólo los escapes comunes que vemos llegar literalmente
+    s = s.replace("\\r", "")
+    s = s.replace("\\n", "\n")
+    s = s.replace("\\t", "\t")
+    # \uXXXX -> carácter
+    def _u(m): return chr(int(m.group(1), 16))
+    return re.sub(r"\\u([0-9a-fA-F]{4})", _u, s)
+
+def _looks_mojibake(s: str) -> bool:
+    return any(p in s for p in _MOJI_PATTERNS)
+
+def _maybe_fix_mojibake(s: str) -> str:
+    # Intenta la conversión clásica: mojibake latin1->utf8
+    try:
+        fixed = s.encode("latin1", "ignore").decode("utf-8", "ignore")
+        # Acepta el fix sólo si realmente aparecen letras latinas acentuadas
+        if _LATIN_RANGE.search(fixed) and (fixed.count("Ã") + fixed.count("Â") + fixed.count("â")) < (s.count("Ã") + s.count("Â") + s.count("â")):
+            return fixed
+    except Exception:
+        pass
+    return s  # no mejorar: deja tal cual
+
+def _sanitize_chunk(text: str) -> str:
+    if not isinstance(text, str):
+        text = str(text)
+
+    t = text
+
+    # 1) Desescapar sólo si vienen secuencias literales
+    if "\\n" in t or "\\t" in t or "\\u" in t or "\\r" in t:
+        t = _unescape_basic(t)
+
+    # 2) Reparar mojibake sólo si hay señales claras
+    if _looks_mojibake(t):
+        t = _maybe_fix_mojibake(t)
+
+    return t
+
 
 def _iter_agent_text(resp: dict):
     """Emite solo texto desde chunk.bytes. Soporta 'chunk' y 'completion' (EventStream)."""
@@ -81,6 +127,7 @@ async def health():
         log.exception("health error")
         return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
 
+
 @app.post("/query-stream")
 async def query_stream(request: Request):
     body = await request.json()
@@ -95,6 +142,9 @@ async def query_stream(request: Request):
     if AGENT_ALIAS_ID:
         kwargs["agentAliasId"] = AGENT_ALIAS_ID
 
+
+
+
     def generator():
         try:
             log.info("Invoking Agent: id=%s alias=%s region=%s", AGENT_ID, AGENT_ALIAS_ID, AWS_REGION)
@@ -102,13 +152,8 @@ async def query_stream(request: Request):
             any_chunk = False
             for chunk_txt in _iter_agent_text(resp):
                 any_chunk = True
-                # --- Limpieza robusta de texto ---
-                clean = (
-                    chunk_txt
-                    .encode("utf-8", "ignore").decode("unicode_escape")  # interpreta \n, \t, \u00f3, etc.
-                    .replace("\\\\", "\\")  # quita escapes dobles residuales
-                    .replace("\r", "")      # elimina retornos de carro
-                )
+                clean = _sanitize_chunk(chunk_txt)
+                # evita duplicar saltos artificialmente
                 yield clean
                 time.sleep(0.005)
             if not any_chunk:
@@ -121,7 +166,32 @@ async def query_stream(request: Request):
         except Exception as e:
             log.exception("InvokeAgent error")
             yield f"[error] {e}\n"
+            try:
+                log.info("Invoking Agent: id=%s alias=%s region=%s", AGENT_ID, AGENT_ALIAS_ID, AWS_REGION)
+                resp = bedrock_agent_rt.invoke_agent(**kwargs)
+                any_chunk = False
+                for chunk_txt in _iter_agent_text(resp):
+                    any_chunk = True
+                    # --- Limpieza robusta de texto ---
+                    clean = (
+                        chunk_txt
+                        .encode("utf-8", "ignore").decode("unicode_escape")  # interpreta \n, \t, \u00f3, etc.
+                        .replace("\\\\", "\\")  # quita escapes dobles residuales
+                        .replace("\r", "")      # elimina retornos de carro
+                    )
+                    yield clean
+                    time.sleep(0.005)
+                if not any_chunk:
+                    log.warning("No chunks received from agent.")
+                    yield "[warn] No chunks received.\n"
+                yield "\n"
+            except ClientError as e:
+                log.exception("InvokeAgent ClientError")
+                yield f"[error] {e}\n"
+            except Exception as e:
+                log.exception("InvokeAgent error")
+                yield f"[error] {e}\n"
 
 
     headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-    return StreamingResponse(generator(), media_type="text/plain", headers=headers)
+    return StreamingResponse(generator(),    media_type="text/plain; charset=utf-8", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},)
