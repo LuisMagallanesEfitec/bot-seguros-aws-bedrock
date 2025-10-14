@@ -62,7 +62,7 @@ def _sanitize_chunk(text: str) -> str:
         t = _unescape_basic(t)
 
     # 2) Quitar backslashes sueltos antes de espacios (p. ej. "\\\ \\\ ")
-    t = re.sub(r"\\{2,}", "\\", t)
+    t = re.sub(r"\\{2,}", lambda m: "\\", t)
 
     # 3) Quitar backslash de escape delante de símbolos Markdown comunes
     t = re.sub(r"\\([*_`>#\-()\[\]])", r"\1", t)
