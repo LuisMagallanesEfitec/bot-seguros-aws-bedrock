@@ -52,7 +52,6 @@ def _maybe_fix_mojibake(s: str) -> str:
     return s
 
 def _sanitize_chunk(text: str) -> str:
-    """Limpia escapes, backslashes redundantes y normaliza salto/espacios."""
     if not isinstance(text, str):
         text = str(text)
     t = text
@@ -61,14 +60,13 @@ def _sanitize_chunk(text: str) -> str:
     if "\\n" in t or "\\t" in t or "\\u" in t or "\\r" in t:
         t = _unescape_basic(t)
 
-    # 2) Quitar backslashes sueltos antes de espacios (p. ej. "\\\ \\\ ")
+    # 2) Colapsar runs de backslashes (p. ej. "\\\\\\" -> "\\")
     t = re.sub(r"\\{2,}", lambda m: "\\", t)
 
     # 3) Quitar backslash de escape delante de símbolos Markdown comunes
     t = re.sub(r"\\([*_`>#\-()\[\]])", r"\1", t)
 
-    # 4) Colapsar runs de backslashes residuales (p.ej. "\\\\")
-    t = re.sub(r"\\{2,}", "\\", t)
+    # (ANTES había un paso 4 que repetía el colapso de backslashes; lo eliminamos)
 
     # 5) Normalizar espacios y líneas en blanco excesivas
     t = re.sub(r"[ \t]+\n", "\n", t)   # espacios al final de línea
@@ -82,7 +80,6 @@ def _sanitize_chunk(text: str) -> str:
     return t
 
 # --------- Iterador del stream de Bedrock ---------
-
 def _iter_agent_text(resp: dict):
     """Emite solo texto desde chunk.bytes. Soporta 'chunk' y 'completion' (EventStream)."""
     if isinstance(resp, dict):
