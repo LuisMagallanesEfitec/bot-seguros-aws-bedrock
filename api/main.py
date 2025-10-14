@@ -102,7 +102,13 @@ async def query_stream(request: Request):
             any_chunk = False
             for chunk_txt in _iter_agent_text(resp):
                 any_chunk = True
-                clean = chunk_txt.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "")
+                # --- Limpieza robusta de texto ---
+                clean = (
+                    chunk_txt
+                    .encode("utf-8", "ignore").decode("unicode_escape")  # interpreta \n, \t, \u00f3, etc.
+                    .replace("\\\\", "\\")  # quita escapes dobles residuales
+                    .replace("\r", "")      # elimina retornos de carro
+                )
                 yield clean
                 time.sleep(0.005)
             if not any_chunk:
@@ -115,6 +121,7 @@ async def query_stream(request: Request):
         except Exception as e:
             log.exception("InvokeAgent error")
             yield f"[error] {e}\n"
+
 
     headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     return StreamingResponse(generator(), media_type="text/plain", headers=headers)
