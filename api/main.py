@@ -102,7 +102,8 @@ async def query_stream(request: Request):
             any_chunk = False
             for chunk_txt in _iter_agent_text(resp):
                 any_chunk = True
-                yield chunk_txt + "\n"
+                clean = chunk_txt.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "")
+                yield clean
                 time.sleep(0.005)
             if not any_chunk:
                 log.warning("No chunks received from agent.")

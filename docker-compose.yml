@@ -2,10 +2,6 @@ services:
   api:
     build: ./api
     env_file: .env
-    environment:
-      - AWS_REGION=us-east-1
-      - AGENT_ID=NEZQUCZQPK       # <-- tu Agent ID
-      - AGENT_ALIAS_ID=TSTALIASID  # <-- si lo usas
     ports:
       - "8000:8000"
     restart: unless-stopped
